@@ -170,20 +170,24 @@ function getDesktopBootstrapCredential(): string | null {
 }
 
 /** Asks once. Another device can revoke the desktop app's session; then the app signs in again. */
-export async function requestSessionState(): Promise<AuthSessionState> {
-  const request = () =>
-    runPrimaryHttp(
-      PrimaryEnvironmentHttpClient.pipe(
-        Effect.flatMap((client) => client.auth.session({ headers: {} })),
-      ),
-    );
+export const requestSessionStateEffect = Effect.gen(function* () {
+  const client = yield* PrimaryEnvironmentHttpClient;
+  const request = client.auth.session({ headers: {} });
   // Read first, so a token another caller has since replaced is not dropped too. The requests
   // read it themselves and report why it can't be loaded.
-  const token = await readDesktopPrimaryBearerToken().catch(() => null);
-  const session = await request();
+  const token = yield* Effect.promise(() => readDesktopPrimaryBearerToken().catch(() => null));
+  const session = yield* request;
   if (session.authenticated || !token) return session;
-  await window.desktopBridge?.getLocalEnvironmentBearerToken(token).catch(() => null);
-  return request();
+  yield* Effect.promise(
+    () =>
+      window.desktopBridge?.getLocalEnvironmentBearerToken(token).catch(() => null) ??
+      Promise.resolve(null),
+  );
+  return yield* request;
+});
+
+async function requestSessionState(): Promise<AuthSessionState> {
+  return runPrimaryHttp(requestSessionStateEffect);
 }
 
 export async function fetchSessionState(): Promise<AuthSessionState> {
