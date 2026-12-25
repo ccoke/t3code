@@ -166,7 +166,7 @@ function BrowserPreviewScreen({
     }
   };
   const tab = tabs.find((entry) => entry.tabId === selectedTabId) ?? latestBrowserTab(tabs);
-  const pageKey = tab !== undefined && "url" in tab.navStatus ? tab.navStatus.url : "";
+  const pageKey = tab ? browserTabUrl(tab) : "";
   const pdfUri =
     tab?.navStatus._tag === "Success" ? previewPdfAssetUrl(tab.navStatus.url, httpBaseUrl) : null;
   const tabId = tab?.tabId ?? null;
