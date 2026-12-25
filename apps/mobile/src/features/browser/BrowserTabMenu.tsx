@@ -56,6 +56,7 @@ export function BrowserTabMenu({
   environmentId,
   tab,
   streaming,
+  onNewTab,
   onDrag,
   onPaste,
   onReleaseControl,
@@ -63,6 +64,7 @@ export function BrowserTabMenu({
   readonly environmentId: EnvironmentId;
   readonly tab: PreviewSessionSnapshot;
   readonly streaming: boolean;
+  readonly onNewTab?: (() => void) | undefined;
   readonly onDrag?: (() => void) | undefined;
   readonly onPaste?: () => void;
   readonly onReleaseControl?: () => void;
@@ -101,7 +103,11 @@ export function BrowserTabMenu({
   const openOnDevice: MenuAction[] = deviceUrl
     ? [{ id: "open-on-device", title: gt`Open on this device`, image: "iphone" }]
     : [];
+  const newTabAction: MenuAction | null = onNewTab
+    ? { id: "new-tab", title: gt`New tab`, image: "plus" }
+    : null;
   const actions: MenuAction[] = [
+    ...(newTabAction ? [newTabAction] : []),
     ...openOnDevice,
     ...(onDrag ? [{ id: "drag", title: gt`Drag with next touch` }] : []),
     ...(onPaste
@@ -160,6 +166,7 @@ export function BrowserTabMenu({
   };
 
   const onAction = (id: string) => {
+    if (id === "new-tab") return onNewTab?.();
     if (id === "close") {
       void close({ environmentId, input: target }).then((result) => {
         if (result._tag === "Failure")
@@ -204,7 +211,9 @@ export function BrowserTabMenu({
       accessible
       accessibilityLabel={gt`Browser tab options`}
       accessibilityRole="button"
-      actions={streaming ? actions : [...openOnDevice, closeAction]}
+      actions={
+        streaming ? actions : [...(newTabAction ? [newTabAction] : []), ...openOnDevice, closeAction]
+      }
       onPressAction={({ nativeEvent }) => onAction(nativeEvent.event)}
     >
       <ControlPill icon="ellipsis" accessibilityLabel={gt`Browser tab options`} />

@@ -1,4 +1,9 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import type {
+  PreviewStreamControl,
+  PreviewStreamInput,
+} from "@t3tools/client-runtime/preview/server-browser-stream";
+import type { MenuAction } from "@react-native-menu/menu";
 import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
@@ -99,8 +104,9 @@ function BrowserPreviewScreen({
   const [selectedTabId, setSelectedTabId] = useState(initialTabId);
   const [pictureInPicture, setPictureInPicture] = useState(NO_PICTURE_IN_PICTURE);
   const [streaming, setStreaming] = useState(false);
-  const [canControl, setCanControl] = useState(false);
+  const [control, setControl] = useState<PreviewStreamControl | null>(null);
   const streamRef = useRef<PreviewStreamRef>(null);
+  const pendingInputRef = useRef<PreviewStreamInput | null>(null);
   const { tabs, loaded } = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const canOpen = useAtomValue(previewEnvironment.open.permissionAtom(environmentId));
@@ -121,6 +127,32 @@ function BrowserPreviewScreen({
           resolveMessage(msg("Could not open this address")),
           errorDisplayMessage(failure, resolveMessage) ?? "",
         );
+      } else if (result._tag === "Success") {
+        setSelectedTabId(result.value.tabId);
+      }
+    } finally {
+      openingRef.current = false;
+      setOpening(false);
+    }
+  };
+  const openNewTab = async () => {
+    if (!canOpen || !loaded || openingRef.current) return;
+    openingRef.current = true;
+    setOpening(true);
+    try {
+      const result = await openPreview({
+        environmentId,
+        input: { threadId, runtime: "server" },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const failure = squashAtomCommandFailure(result);
+        Dialog.alert(
+          resolveMessage(msg("Could not open this address")),
+          errorDisplayMessage(failure, resolveMessage) ?? "",
+        );
+      } else if (result._tag === "Success") {
+        setPictureInPicture(NO_PICTURE_IN_PICTURE);
+        setSelectedTabId(result.value.tabId);
       }
     } finally {
       openingRef.current = false;
@@ -140,18 +172,67 @@ function BrowserPreviewScreen({
     if (detail) Dialog.alert(resolveMessage(msg("Picture in picture is unavailable")), detail);
   };
   const selectTab = (next: string) => {
+    pendingInputRef.current = null;
     setPictureInPicture(NO_PICTURE_IN_PICTURE);
     setSelectedTabId(next);
   };
   const live = (focused && foreground) || pictureInPicture.active;
 
-  const ready = streaming && canControl;
+  const ready = streaming && control?.controller === "you";
   const command: PreviewStreamRef["command"] = (input) => streamRef.current?.command(input);
+  // Browser navigation needs control. Queue the input, take control if possible, and run it once
+  // the stream reports that this viewer owns the tab.
+  const sendWithControl = (input: PreviewStreamInput) => {
+    if (control?.controller === "you") {
+      command(input);
+      return;
+    }
+    if (control?.controller === "another-viewer") {
+      Dialog.alert(
+        resolveMessage(msg("Could not change this browser tab")),
+        resolveMessage(msg("Another viewer has control")),
+      );
+      return;
+    }
+    pendingInputRef.current = input;
+    if (control?.canOperate) command({ type: "takeControl" });
+  };
+  const handleControl = (next: PreviewStreamControl | null) => {
+    setControl(next);
+    if (pendingInputRef.current === null) return;
+    if (next?.controller === "you") {
+      const pending = pendingInputRef.current;
+      pendingInputRef.current = null;
+      command(pending);
+    } else if (next?.controller === "another-viewer") {
+      pendingInputRef.current = null;
+      Dialog.alert(
+        resolveMessage(msg("Could not change this browser tab")),
+        resolveMessage(msg("Another viewer has control")),
+      );
+    } else if (next?.canOperate) {
+      command({ type: "takeControl" });
+    } else if (next !== null) {
+      pendingInputRef.current = null;
+      Dialog.alert(resolveMessage(msg("Could not change this browser tab")));
+    }
+  };
   const showPictureInPicture =
     // Android WebView cannot play video in picture in picture.
     Platform.OS === "ios" &&
     pictureInPicture.supported &&
     (pictureInPicture.active || pdfUri === null);
+  const tabMenuActions: MenuAction[] = [
+    ...(canOpen ? [{ id: "__new_tab__", title: resolveMessage(msg("New tab")) }] : []),
+    ...tabs.map(
+      (entry): MenuAction => ({
+        id: entry.tabId,
+        title: browserTabTitle(entry, resolveMessage),
+        subtitle: browserTabUrl(entry),
+        state: entry.tabId === tabId ? "on" : "off",
+      }),
+    ),
+  ];
 
   return (
     // The route spans the Duo's rail, so the screen insets its own sides.
@@ -164,11 +245,11 @@ function BrowserPreviewScreen({
         scrollsUnderBar={false}
         bar={{
           url: tab ? browserTabUrl(tab) : "",
-          editable: tab ? ready : loaded && canOpen && !opening,
+          editable: loaded && canOpen && !opening,
           canGoBack: ready && (tab?.canGoBack ?? false),
           onClose,
           onBack: () => command({ type: "history", delta: -1 }),
-          onReload: () => command({ type: "reload" }),
+          onReload: () => sendWithControl({ type: "reload" }),
           onSubmit: (value) => {
             const url = normalizedOrNull(value);
             if (url === null)
@@ -176,7 +257,7 @@ function BrowserPreviewScreen({
                 resolveMessage(msg("Could not open this address")),
                 resolveMessage(msg("Enter an http or https URL.")),
               );
-            else if (tab) command({ type: "navigate", url });
+            else if (tab) sendWithControl({ type: "navigate", url });
             else void openAddress(url);
           },
           trailing: (
@@ -198,13 +279,11 @@ function BrowserPreviewScreen({
                   accessible
                   accessibilityLabel={gt({ context: "browser tabs menu" })`Tabs`}
                   accessibilityRole="button"
-                  actions={tabs.map((entry) => ({
-                    id: entry.tabId,
-                    title: browserTabTitle(entry, resolveMessage),
-                    subtitle: browserTabUrl(entry),
-                    state: entry.tabId === tabId ? "on" : "off",
-                  }))}
-                  onPressAction={({ nativeEvent }) => selectTab(nativeEvent.event)}
+                  actions={tabMenuActions}
+                  onPressAction={({ nativeEvent }) => {
+                    if (nativeEvent.event === "__new_tab__") void openNewTab();
+                    else selectTab(nativeEvent.event);
+                  }}
                 >
                   <ControlPill
                     icon="square.on.square"
@@ -217,6 +296,7 @@ function BrowserPreviewScreen({
                   environmentId={environmentId}
                   tab={tab}
                   streaming={streaming}
+                  onNewTab={loaded && canOpen ? () => void openNewTab() : undefined}
                   onDrag={ready ? () => streamRef.current?.armTouchDrag() : undefined}
                   onPaste={ready ? () => streamRef.current?.paste() : undefined}
                   onReleaseControl={ready ? () => command({ type: "releaseControl" }) : undefined}
@@ -241,7 +321,7 @@ function BrowserPreviewScreen({
                 onPictureInPicture={onPictureInPicture}
                 onStreamingChange={setStreaming}
                 onScrollDirection={onScrollDirection}
-                onControl={(control) => setCanControl(control?.controller === "you")}
+                onControl={handleControl}
               />
             ) : (
               <View className="flex-1" />
