@@ -45,6 +45,7 @@ import {
 } from "./preview-stream-document";
 
 export interface PreviewStreamRef {
+  readonly armTouchDrag: () => void;
   readonly command: (input: PreviewStreamInput) => void;
   readonly paste: () => void;
   readonly togglePictureInPicture: () => void;
@@ -360,6 +361,8 @@ function PreviewStreamDocumentView({
     baseUrl: Platform.OS === "android" ? "https://localhost/" : "file:///",
   };
   useImperativeHandle(ref, () => ({
+    armTouchDrag: () =>
+      webView.current?.injectJavaScript("window.T3PreviewStream?.armTouchDrag(); true;"),
     command,
     paste,
     togglePictureInPicture: () =>

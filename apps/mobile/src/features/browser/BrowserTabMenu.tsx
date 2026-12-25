@@ -56,12 +56,14 @@ export function BrowserTabMenu({
   environmentId,
   tab,
   streaming,
+  onDrag,
   onPaste,
   onReleaseControl,
 }: {
   readonly environmentId: EnvironmentId;
   readonly tab: PreviewSessionSnapshot;
   readonly streaming: boolean;
+  readonly onDrag?: (() => void) | undefined;
   readonly onPaste?: () => void;
   readonly onReleaseControl?: () => void;
 }) {
@@ -101,6 +103,7 @@ export function BrowserTabMenu({
     : [];
   const actions: MenuAction[] = [
     ...openOnDevice,
+    ...(onDrag ? [{ id: "drag", title: gt`Drag with next touch` }] : []),
     ...(onPaste
       ? [{ id: "paste", title: gt({ context: "verb" })`Paste`, image: "doc.on.clipboard" }]
       : []),
@@ -167,6 +170,7 @@ export function BrowserTabMenu({
     if (id === "open-on-device" && deviceUrl) {
       return openLocalPreview({ environmentId, threadId: tab.threadId }, deviceUrl);
     }
+    if (id === "drag") return onDrag?.();
     if (id === "paste") return onPaste?.();
     if (id === "release-control") return onReleaseControl?.();
     if (id === "hard-reload") return void run({ hardReload: true });

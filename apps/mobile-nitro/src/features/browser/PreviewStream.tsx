@@ -33,6 +33,7 @@ import { previewPromptText } from "./previewPromptText.ts";
 // preview-stream.browser.ts in a WebView, with its control, dialogs and menus in native UI.
 
 export interface PreviewStreamRef {
+  readonly armTouchDrag: () => void;
   readonly command: (input: PreviewStreamInput) => void;
   readonly paste: () => void;
   readonly togglePictureInPicture: () => void;
@@ -279,6 +280,7 @@ function PreviewStreamDocumentView(
     ),
   }));
   useImperativeHandle(ref, () => ({
+    armTouchDrag: () => run.current?.("window.T3PreviewStream?.armTouchDrag();"),
     command,
     paste,
     togglePictureInPicture: () => run.current?.("window.T3PreviewStream?.pictureInPicture();"),

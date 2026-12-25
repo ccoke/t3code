@@ -46,6 +46,7 @@ const AGENT_CURSOR_SVG =
 interface Viewer {
   readonly stop: () => void;
   readonly command: (input: PreviewStreamInput) => void;
+  readonly armTouchDrag: () => void;
   readonly togglePictureInPicture: () => void;
 }
 
@@ -58,6 +59,10 @@ export function stop() {
 
 export function command(input: PreviewStreamInput) {
   activeViewer?.command(input);
+}
+
+export function armTouchDrag() {
+  activeViewer?.armTouchDrag();
 }
 
 export function pictureInPicture() {
@@ -119,6 +124,8 @@ export function start(configuration: PreviewStreamConfiguration) {
     readonly time: number;
   } | null = null;
   let keySent = false;
+  let touchDragArmed = false;
+  let drag: PointerEvent | null = null;
   let touch: {
     start: PointerEvent;
     last: PointerEvent;
@@ -149,7 +156,8 @@ export function start(configuration: PreviewStreamConfiguration) {
     pendingWheel = pendingMouse = null;
     mouseButtons = 0;
     Object.assign(mouseClicks, { left: 1, middle: 1, right: 1, none: 1 });
-    probe = probeCache = touch = lastTap = null;
+    probe = probeCache = touch = lastTap = drag = null;
+    touchDragArmed = false;
     keySent = false;
     input.value = SENTINEL;
     input.disabled = true;
@@ -378,7 +386,7 @@ export function start(configuration: PreviewStreamConfiguration) {
   });
   const onPointerDown = (event: PointerEvent) => {
     if (control?.controller !== "you") return;
-    if (!event.isPrimary) return;
+    if (!event.isPrimary || drag !== null) return;
     event.preventDefault();
     if (event.pointerType !== "touch") {
       const point = pagePoint(event.clientX, event.clientY, false);
@@ -394,6 +402,16 @@ export function start(configuration: PreviewStreamConfiguration) {
       return;
     }
     const point = pagePoint(event.clientX, event.clientY, false);
+    if (point && touchDragArmed && mouseButtons === 0) {
+      touchDragArmed = false;
+      drag = event;
+      probe = null;
+      canvas.setPointerCapture(event.pointerId);
+      flushMouse();
+      flushWheel();
+      send(mouseInput(event, point, "down", "left", 1, 1));
+      return;
+    }
     touch = { start: event, last: event, startedInPage: point !== null, panning: false };
     if (!point) {
       probe = null;
@@ -445,6 +463,15 @@ export function start(configuration: PreviewStreamConfiguration) {
       mouseFrame ??= requestAnimationFrame(flushMouse);
       return;
     }
+    if (drag?.pointerId === event.pointerId) {
+      drag = event;
+      const point = pagePoint(event.clientX, event.clientY, true);
+      if (point) {
+        pendingMouse = mouseInput(event, point, "move", "left", 1, 0);
+        mouseFrame ??= requestAnimationFrame(flushMouse);
+      }
+      return;
+    }
     if (!touch || touch.start.pointerId !== event.pointerId) return;
     if (
       !touch.panning &&
@@ -479,10 +506,25 @@ export function start(configuration: PreviewStreamConfiguration) {
       send(mouseInput(event, point, "up", button, buttons));
     }
   };
+  const endDrag = (event: PointerEvent) => {
+    const last = drag;
+    drag = null;
+    flushMouse();
+    const point = pagePoint(event.clientX, event.clientY, true);
+    if (!point) return;
+    if (last && (event.clientX !== last.clientX || event.clientY !== last.clientY)) {
+      send(mouseInput(event, point, "move", "left", 1, 0));
+    }
+    send(mouseInput(event, point, "up", "left", 0, 1));
+  };
   const onPointerEnd = (event: PointerEvent) => {
     const cancelled = event.type === "pointercancel";
     if (event.pointerType !== "touch") {
       releaseMouse(event, cancelled);
+      return;
+    }
+    if (drag?.pointerId === event.pointerId) {
+      endDrag(cancelled ? drag : event);
       return;
     }
     const ended = touch;
@@ -588,6 +630,8 @@ export function start(configuration: PreviewStreamConfiguration) {
     resetInput();
   };
   const onBlur = () => {
+    if (drag) endDrag(drag);
+    touchDragArmed = false;
     probe = null;
   };
 
@@ -713,6 +757,9 @@ export function start(configuration: PreviewStreamConfiguration) {
     command: (message) => {
       probe = null;
       send(message);
+    },
+    armTouchDrag: () => {
+      if (control?.controller === "you") touchDragArmed = true;
     },
     togglePictureInPicture,
   };

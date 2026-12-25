@@ -696,7 +696,7 @@ export function AddProjectSourceScreen(props: { readonly environmentId?: string 
               <ListRow
                 title={gt`New project`}
                 subtitle={gt`Start a new Git repository from a name`}
-                disabled={!isConnected}
+                disabled={!isConnected || !canCreateProject}
                 icon={
                   <SymbolView
                     name="plus"
@@ -1234,13 +1234,17 @@ function FolderBrowser(props: {
 export function AddProjectNewScreen(props: { readonly environmentId?: string | string[] }) {
   const openNewTaskDraft = useOpenNewTaskDraft();
   const navigation = useNavigation();
-  const environmentOptions = useEnvironmentOptions().filter(
-    (option) => option.newProjectsRoot !== null,
-  );
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState(
     () => stringParam(props.environmentId) as EnvironmentId | null,
   );
+  const environmentOptions = useEnvironmentOptions(selectedEnvironmentId).filter(
+    (option) => option.newProjectsRoot !== null,
+  );
   const environment = resolveAddProjectEnvironment(environmentOptions, selectedEnvironmentId);
+  const canCreate = useEnvironmentScope(
+    environment?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
   const createNew = useAtomCommand(projectEnvironment.createNew, { reportFailure: false });
   const checkPublishedAppAccess = useAtomCommand(sourceControlEnvironment.checkAppAccess, {
     reportFailure: false,
@@ -1315,7 +1319,7 @@ export function AddProjectNewScreen(props: { readonly environmentId?: string | s
   // State lags a render behind, so a double tap could start a second create.
   const submittingRef = useRef(false);
   const submit = async () => {
-    if (!environment || trimmedName.length === 0 || submittingRef.current) return;
+    if (!environment || !canCreate || trimmedName.length === 0 || submittingRef.current) return;
     const originRoute = getActiveRoute(navigation);
     submittingRef.current = true;
     setError(null);
@@ -1475,7 +1479,7 @@ export function AddProjectNewScreen(props: { readonly environmentId?: string | s
           ) : null}
           <PrimaryActionButton
             label={gt`Create project`}
-            disabled={isSubmitting || trimmedName.length === 0}
+            disabled={isSubmitting || !canCreate || trimmedName.length === 0}
             onPress={() => void submit()}
             loading={isSubmitting}
           />

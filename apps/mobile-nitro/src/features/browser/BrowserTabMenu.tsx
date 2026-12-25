@@ -61,10 +61,11 @@ export function BrowserTabMenu(props: {
   readonly ink: string;
   readonly scheme: "light" | "dark";
   readonly onOpenOnDevice: (url: string) => void;
+  readonly onDrag?: () => void;
   readonly onPaste?: () => void;
   readonly onReleaseControl?: () => void;
 }) {
-  const { environmentId, tab, streaming, onPaste, onReleaseControl } = props;
+  const { environmentId, tab, streaming, onDrag, onPaste, onReleaseControl } = props;
   const m = useMessages();
   const tunnelOff = useEnvironmentPreviewTunnelOff(environmentId);
   const canClose = useAtomValue(previewEnvironment.close.permissionAtom(environmentId));
@@ -106,6 +107,7 @@ export function BrowserTabMenu(props: {
   const items: MenuItem[] = streaming
     ? [
         ...openOnDevice,
+        ...(onDrag ? [item("", "drag", m(msg("Drag with next touch")))] : []),
         ...(onPaste
           ? [
               item("", "paste", m(msg({ context: "verb" })`Paste`), {
@@ -156,6 +158,7 @@ export function BrowserTabMenu(props: {
       return;
     }
     if (id === "open-on-device" && deviceUrl) return props.onOpenOnDevice(deviceUrl);
+    if (id === "drag") return onDrag?.();
     if (id === "paste") return onPaste?.();
     if (id === "release-control") return onReleaseControl?.();
     if (id === "hard-reload") return void adjust({ hardReload: true });

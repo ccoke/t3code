@@ -116,6 +116,7 @@ function BrowserBar(
 ) {
   const gt = useGT();
   const [draft, setDraft] = useState<string | null>(null);
+  const canReload = props.editable && props.url.length > 0;
   const layout = useBrowserBarLayout(props.inPane);
   const reduceMotion = useReducedMotion();
   const { themeVariables } = useAppearancePreferences();
@@ -222,14 +223,14 @@ function BrowserBar(
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={gt`Reload page`}
-                disabled={!props.editable}
+                disabled={!canReload}
                 onPress={props.onReload}
                 className="h-11 w-9 items-center justify-center"
               >
                 <SymbolView
                   name="arrow.clockwise"
                   size={16}
-                  tintColor={themeColorWithAlpha(inkColor, props.editable ? 0.85 : 0.35)}
+                  tintColor={themeColorWithAlpha(inkColor, canReload ? 0.85 : 0.35)}
                 />
               </Pressable>
             </Glass>

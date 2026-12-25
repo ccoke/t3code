@@ -1,3 +1,9 @@
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { useAtomValue } from "@effect/atom-react";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import * as Dialog from "../../components/ui/Dialog";
@@ -6,7 +12,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { normalizePreviewUrl, previewPdfAssetUrl } from "@t3tools/shared/preview";
 import * as Option from "effect/Option";
 import { msg, useGT, useMessages } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -16,7 +22,8 @@ import { useContentTopInset } from "../../components/ui/useBarInset";
 
 import { useAppForeground } from "../../lib/appState";
 
-import { useThreadServerBrowserTabs } from "../../state/preview";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview";
 import { usePreparedConnection } from "../../state/session";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { BrowserChrome } from "./BrowserBar";
@@ -95,6 +102,31 @@ function BrowserPreviewScreen({
   const [canControl, setCanControl] = useState(false);
   const streamRef = useRef<PreviewStreamRef>(null);
   const { tabs, loaded } = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
+  const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
+  const canOpen = useAtomValue(previewEnvironment.open.permissionAtom(environmentId));
+  const openingRef = useRef(false);
+  const [opening, setOpening] = useState(false);
+  const openAddress = async (url: string) => {
+    if (!canOpen || !loaded || openingRef.current) return;
+    openingRef.current = true;
+    setOpening(true);
+    try {
+      const result = await openPreview({
+        environmentId,
+        input: { threadId, url, runtime: "server" },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const failure = squashAtomCommandFailure(result);
+        Dialog.alert(
+          resolveMessage(msg("Could not open this address")),
+          errorDisplayMessage(failure, resolveMessage) ?? "",
+        );
+      }
+    } finally {
+      openingRef.current = false;
+      setOpening(false);
+    }
+  };
   const tab = tabs.find((entry) => entry.tabId === selectedTabId) ?? latestBrowserTab(tabs);
   const pdfUri =
     tab?.navStatus._tag === "Success" ? previewPdfAssetUrl(tab.navStatus.url, httpBaseUrl) : null;
@@ -103,10 +135,6 @@ function BrowserPreviewScreen({
     setPictureInPicture(NO_PICTURE_IN_PICTURE);
     setSelectedTabId(tabId);
   }
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the focused route through the navigator once the thread has no browser tabs left
-  useEffect(() => {
-    if (focused && loaded && tabs.length === 0) onClose();
-  }, [focused, loaded, tabs.length, onClose]);
   const onPictureInPicture = (state: PreviewPictureInPictureState, detail?: string) => {
     setPictureInPicture({ supported: state.supported, active: state.active });
     if (detail) Dialog.alert(resolveMessage(msg("Picture in picture is unavailable")), detail);
@@ -136,7 +164,7 @@ function BrowserPreviewScreen({
         scrollsUnderBar={false}
         bar={{
           url: tab ? browserTabUrl(tab) : "",
-          editable: ready,
+          editable: tab ? ready : loaded && canOpen && !opening,
           canGoBack: ready && (tab?.canGoBack ?? false),
           onClose,
           onBack: () => command({ type: "history", delta: -1 }),
@@ -148,7 +176,8 @@ function BrowserPreviewScreen({
                 resolveMessage(msg("Could not open this address")),
                 resolveMessage(msg("Enter an http or https URL.")),
               );
-            else command({ type: "navigate", url });
+            else if (tab) command({ type: "navigate", url });
+            else void openAddress(url);
           },
           trailing: (
             <>
@@ -188,6 +217,7 @@ function BrowserPreviewScreen({
                   environmentId={environmentId}
                   tab={tab}
                   streaming={streaming}
+                  onDrag={ready ? () => streamRef.current?.armTouchDrag() : undefined}
                   onPaste={ready ? () => streamRef.current?.paste() : undefined}
                   onReleaseControl={ready ? () => command({ type: "releaseControl" }) : undefined}
                 />
@@ -218,7 +248,7 @@ function BrowserPreviewScreen({
             )
           ) : (
             <View className="flex-1 items-center justify-center">
-              {focused && foreground ? (
+              {focused && foreground && (!loaded || opening) ? (
                 <AppActivityIndicator color={themeVariables["--color-icon"]} />
               ) : null}
             </View>

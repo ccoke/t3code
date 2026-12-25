@@ -63,7 +63,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { dismissGitActionResult, useGitActionProgress } from "../../state/use-vcs-action-state";
 import { vcsEnvironment } from "../../state/vcs";
 import { LoadingScreen } from "../../components/LoadingScreen";
-import { Platform, Pressable, View } from "react-native";
+import { Keyboard, Platform, Pressable, View } from "react-native";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -86,6 +86,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { previewEnvironment } from "../../state/preview";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import {
   useQuietVisibleTurnItemsValue,
@@ -1584,7 +1585,26 @@ function ThreadRouteContent(
   const hasSubagents = useThreadHasSubagents(
     props.inspectorPresentation ? null : selectedThreadDetailRef,
   );
+  const canOpenBrowser = useAtomValue(previewEnvironment.open.permissionAtom(environmentId));
   const activityItems: AppBarMenuItem[] = [];
+  if (
+    environmentId &&
+    threadId &&
+    selectedThread &&
+    !props.inspectorPresentation &&
+    canOpenBrowser &&
+    routeEnvironmentRuntime?.serverConfig?.environment.capabilities.serverBrowser === true
+  ) {
+    activityItems.push({
+      id: "thread-browser",
+      title: gt`Open browser`,
+      icon: "globe",
+      onPress: () => {
+        Keyboard.dismiss();
+        navigation.navigate("ThreadBrowserPreview", { environmentId, threadId });
+      },
+    });
+  }
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
       id: "thread-agents",

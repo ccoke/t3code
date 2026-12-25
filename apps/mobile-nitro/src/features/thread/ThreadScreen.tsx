@@ -112,7 +112,11 @@ import { useDeviceSupportEnabled, useThreadDevicePreviewCount } from "../../stat
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { usePromptSuggestion } from "./usePromptSuggestion.ts";
 import { useCanMoveThreads } from "../../state/peerLinks.ts";
-import { useServerBrowserEnabled, useThreadServerBrowserTabCount } from "../../state/preview.ts";
+import {
+  previewEnvironment,
+  useServerBrowserEnabled,
+  useThreadServerBrowserTabCount,
+} from "../../state/preview.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
@@ -874,6 +878,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     threadId,
     enabled: deviceSupportEnabled,
   });
+  const canOpenBrowser = useAtomValue(previewEnvironment.open.permissionAtom(environmentId));
   const openBrowserPreviewScreen = useOpenBrowserPreview(environmentId, threadId);
   const openBrowserPreview = () => {
     if (canUseInspectorColumn) toggleInspectorMode("browser");
@@ -1156,13 +1161,17 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           },
         ]
       : []),
-    ...(browserTabCount > 0 && inspectorPreview === undefined
+    ...((browserTabCount > 0 || (serverBrowserEnabled && canOpenBrowser)) &&
+    inspectorPreview === undefined
       ? [
           {
             id: "browser",
-            title: m(
-              msg`${plural({ count: browserTabCount }, { "=1": "View browser", other: part`View ${{ count: browserTabCount }} browser tabs` })}`,
-            ),
+            title:
+              browserTabCount === 0
+                ? m(msg("Open browser"))
+                : m(
+                    msg`${plural({ count: browserTabCount }, { "=1": "View browser", other: part`View ${{ count: browserTabCount }} browser tabs` })}`,
+                  ),
             systemImage: "globe",
           },
         ]

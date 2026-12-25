@@ -19,7 +19,7 @@ import {
   type EnvironmentProject,
   shellSnapshotSequence,
 } from "@t3tools/client-runtime/state/shell";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import { useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -101,6 +101,14 @@ export function SettingsProjectOverviewRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        <SettingsSection>
+          <SettingsActionRow
+            icon="plus"
+            label={gt`Add project`}
+            description={gt`Clone a repository, open a folder, or start a new one`}
+            onPress={() => navigation.dispatch(StackActions.push("AddProject"))}
+          />
+        </SettingsSection>
         {selectedProjectKey === null ? (
           <Text className="px-2 text-base text-foreground-muted">
             <T>Choose a project with the filter above to manage its name, checkouts and removal.</T>

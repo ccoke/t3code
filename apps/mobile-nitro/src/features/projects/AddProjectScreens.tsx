@@ -217,7 +217,7 @@ export function AddProjectScreen() {
               title={m(msg("New project"))}
               subtitle={m(msg("Start a new Git repository from a name"))}
               chevron
-              disabled={!connected}
+              disabled={!connected || !canCreate}
               onPress={() =>
                 navigation.push("AddProjectNew", { environmentId: selected.environmentId })
               }
@@ -364,7 +364,7 @@ export function AddProjectRepositoryScreen() {
             }
             tone="primary"
             fullWidth
-            disabled={submitting || trimmed.length === 0}
+            disabled={submitting || !canCreate || trimmed.length === 0}
             onPress={() => void lookup()}
           />
         </View>
@@ -906,6 +906,10 @@ export function AddProjectNewScreen() {
     sortAddProjectEnvironmentsByLabel(environments),
     chosen,
   );
+  const canCreate = useEnvironmentScope(
+    environment?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
   const discovery = useAtomValue(
     environment === null
       ? NO_RESULT
@@ -931,7 +935,7 @@ export function AddProjectNewScreen() {
   const submittingRef = useRef(false);
 
   const submit = async () => {
-    if (environment === null || trimmed.length === 0 || submittingRef.current) return;
+    if (environment === null || !canCreate || trimmed.length === 0 || submittingRef.current) return;
     dismissKeyboard();
     submittingRef.current = true;
     setError(null);
@@ -1082,7 +1086,7 @@ export function AddProjectNewScreen() {
             label={submitting ? m(msg("Creating…")) : m(msg("Create project"))}
             tone="primary"
             fullWidth
-            disabled={submitting || trimmed.length === 0}
+            disabled={submitting || !canCreate || trimmed.length === 0}
             onPress={() => void submit()}
           />
           <GroupedSection key="existing">

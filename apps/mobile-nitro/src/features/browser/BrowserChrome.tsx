@@ -57,6 +57,7 @@ function BrowserBar(
   props: BrowserBarProps & { readonly surface: string; readonly topInset: number },
 ) {
   const m = useMessages();
+  const canReload = props.editable && props.url.length > 0;
   const dark = isDarkThemeColor(props.surface);
   const ink = dark ? "#ffffff" : "#000000";
   const scheme = dark ? "dark" : "light";
@@ -127,7 +128,7 @@ function BrowserBar(
         )}
         <Pressable
           onPress={() => {
-            if (props.editable) props.onReload();
+            if (canReload) props.onReload();
           }}
           layout={{
             width: 36,
@@ -139,7 +140,7 @@ function BrowserBar(
           <Icon
             name="arrow.clockwise"
             size={16}
-            color={themeColorWithAlpha(ink, props.editable ? 0.85 : 0.35)}
+            color={themeColorWithAlpha(ink, canReload ? 0.85 : 0.35)}
           />
         </Pressable>
       </LiquidGlassView>
