@@ -15,6 +15,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PreviewStreamHostSetup } from "@t3tools/contracts/preview";
 import {
+  useEffect,
   useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
@@ -47,7 +48,9 @@ import {
 export interface PreviewStreamRef {
   readonly armTouchDrag: () => void;
   readonly command: (input: PreviewStreamInput) => void;
+  readonly hideKeyboard: () => void;
   readonly paste: () => void;
+  readonly showKeyboard: () => void;
   readonly togglePictureInPicture: () => void;
 }
 
@@ -69,6 +72,12 @@ type NativeStreamBridge = {
   readonly onPictureInPicture?: (state: PreviewPictureInPictureState, detail?: string) => void;
   /** True while frames show, so commands reach the page. */
   readonly onStreamingChange?: (streaming: boolean) => void;
+  /** The native soft keyboard inset, so the page viewport can stay fixed while typing. */
+  readonly keyboardInset?: number;
+  /** Changes when the page navigates, so stale tap probes cannot raise the keyboard. */
+  readonly pageKey?: string;
+  /** The page took or released the keyboard, so native chrome can let go of focus. */
+  readonly onPageInteraction?: () => void;
   readonly compact?: boolean;
   readonly pdfUri?: string | null;
 };
@@ -245,6 +254,9 @@ function PreviewStreamDocumentView({
   background,
   compact,
   pdfUri,
+  keyboardInset = 0,
+  pageKey,
+  onPageInteraction,
   onUnauthorized,
   onGone,
   onViewport,
@@ -269,8 +281,10 @@ function PreviewStreamDocumentView({
   const messages = useMessages();
   const active = useRef(false);
   const failed = useRef(false);
+  const loaded = useRef(false);
   const bootstrapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [status, setStatus] = useState<"connecting" | "streaming" | "error">("connecting");
+  const [everStreamed, setEverStreamed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [gone, setGone] = useState(false);
   const [hostSetup, setHostSetup] = useState<PreviewStreamHostSetup | null>(null);
@@ -352,6 +366,18 @@ function PreviewStreamDocumentView({
       streamEnded();
     };
   }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forwards the native keyboard inset into the WebView document
+  useEffect(() => {
+    if (!interactive || !loaded.current) return;
+    webView.current?.injectJavaScript(
+      `window.T3PreviewStream?.setKeyboard(${Math.round(keyboardInset)}); true;`,
+    );
+  }, [interactive, keyboardInset]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops stale tap probes when the page navigates
+  useEffect(() => {
+    if (!interactive || !loaded.current || pageKey === undefined) return;
+    webView.current?.injectJavaScript("window.T3PreviewStream?.resetProbes(); true;");
+  }, [interactive, pageKey]);
   const source = {
     html: previewStreamDocument(
       configuration,
@@ -364,7 +390,17 @@ function PreviewStreamDocumentView({
     armTouchDrag: () =>
       webView.current?.injectJavaScript("window.T3PreviewStream?.armTouchDrag(); true;"),
     command,
+    hideKeyboard: () => {
+      if (!loaded.current) return;
+      webView.current?.injectJavaScript("window.T3PreviewStream?.hideKeyboard(); true;");
+    },
     paste,
+    showKeyboard: () => {
+      if (!loaded.current) return;
+      const view = webView.current as (WebView<object> & { requestFocus?: () => void }) | null;
+      view?.requestFocus?.();
+      view?.injectJavaScript("window.T3PreviewStream?.showKeyboard(); true;");
+    },
     togglePictureInPicture: () =>
       webView.current?.injectJavaScript("window.T3PreviewStream?.pictureInPicture(); true;"),
   }));
@@ -374,22 +410,6 @@ function PreviewStreamDocumentView({
   };
   return (
     <View className="flex-1" style={{ backgroundColor: background }}>
-      {/* With control, the bar's menu offers releasing it, so the row would only take space. */}
-      {!compact && control?.controller !== "you" ? (
-        <View className="flex-row items-center justify-between gap-2 border-b border-secondary-border px-3 py-2">
-          <AppText className="text-xs text-foreground-muted">
-            {previewStreamControlLabel(control, messages)}
-          </AppText>
-          {control?.canOperate ? (
-            <Button
-              label={gt`Take control`}
-              tone="secondary"
-              disabled={control.controller === "another-viewer"}
-              onPress={() => command({ type: "takeControl" })}
-            />
-          ) : null}
-        </View>
-      ) : null}
       <View className="relative flex-1">
         <WebView<object>
           ref={webView}
@@ -414,6 +434,16 @@ function PreviewStreamDocumentView({
           onHttpError={() =>
             fail(messages(msg("Browser viewer could not load. Reconnect to try again.")))
           }
+          onLoadEnd={() => {
+            loaded.current = true;
+            if (!interactive) return;
+            webView.current?.injectJavaScript(
+              `window.T3PreviewStream?.setKeyboard(${Math.round(keyboardInset)}); true;`,
+            );
+            if (pageKey !== undefined) {
+              webView.current?.injectJavaScript("window.T3PreviewStream?.resetProbes(); true;");
+            }
+          }}
           onContentProcessDidTerminate={processTerminated}
           onRenderProcessGone={processTerminated}
           onShouldStartLoadWithRequest={(request) =>
@@ -473,6 +503,15 @@ function PreviewStreamDocumentView({
               case "pictureInPicture":
                 onPictureInPicture?.(message, message.detail);
                 return;
+              case "pageFocus": {
+                (webView.current as (WebView<object> & { requestFocus?: () => void }) | null)
+                  ?.requestFocus?.();
+                onPageInteraction?.();
+                return;
+              }
+              case "pageBlur":
+                onPageInteraction?.();
+                return;
               case "status":
                 if (message.status !== "connecting") clearBootstrapTimer();
                 if (message.status === "error") {
@@ -487,7 +526,10 @@ function PreviewStreamDocumentView({
                   onControl?.(null);
                 }
                 onStreamingChange?.(message.status === "streaming");
-                if (message.status === "streaming") onStreaming();
+                if (message.status === "streaming") {
+                  setEverStreamed(true);
+                  onStreaming();
+                }
             }
           }}
         />
@@ -497,6 +539,23 @@ function PreviewStreamDocumentView({
           </View>
         ) : null}
       </View>
+      {!compact && control?.controller !== "you" && (everStreamed || control !== null) ? (
+        <View pointerEvents="box-none" className="absolute inset-x-3 top-3 z-10">
+          <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-secondary-border bg-secondary px-3 py-2">
+            <AppText className="flex-1 text-xs text-foreground-muted">
+              {previewStreamControlLabel(control, messages)}
+            </AppText>
+            {control?.canOperate ? (
+              <Button
+                label={gt`Take control`}
+                tone="secondary"
+                disabled={control.controller === "another-viewer"}
+                onPress={() => command({ type: "takeControl" })}
+              />
+            ) : null}
+          </View>
+        </View>
+      ) : null}
       {!compact && fileChooser && control?.controller === "you" ? (
         <View className="absolute inset-x-3 top-16 gap-3 rounded-xl border border-secondary-border bg-secondary p-4">
           <AppText className="text-sm text-secondary-foreground">
@@ -633,7 +692,7 @@ function PreviewStreamDocumentView({
           )}
         </View>
       ) : null}
-      {status !== "streaming" ? (
+      {status === "error" || !everStreamed ? (
         <View
           className="absolute inset-0 items-center justify-center gap-4 px-6"
           style={{ backgroundColor: background }}

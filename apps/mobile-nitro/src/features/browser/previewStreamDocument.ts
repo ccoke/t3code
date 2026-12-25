@@ -44,7 +44,9 @@ export type PreviewStreamMessage =
       readonly supported: boolean;
       readonly active: boolean;
       readonly detail?: string;
-    };
+    }
+  | { readonly type: "pageFocus" }
+  | { readonly type: "pageBlur" };
 
 export function previewStreamDocument(
   configuration: string,
@@ -60,10 +62,12 @@ export function previewStreamDocument(
 <style>
   html, body { height: 100%; overflow: hidden; }
   body { margin: 0; }
-  body > div { position: fixed; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; }
-  canvas, video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-  canvas { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-  video { pointer-events: none; }
+  body > div {
+    position: fixed; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden;
+    touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  }
+  canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; }
+  video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
   /* The agent's pointer, positioned over the letterboxed frame by the viewer script. */
   .agent-cursor {
     position: absolute; left: 0; top: 0; width: 20px; height: 20px; pointer-events: none;

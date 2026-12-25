@@ -211,6 +211,7 @@ function PreviewStreamDocumentView(
   const failed = useRef(false);
   const bootstrapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [status, setStatus] = useState<"connecting" | "streaming" | "error">("connecting");
+  const [everStreamed, setEverStreamed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [gone, setGone] = useState(false);
   const [hostSetup, setHostSetup] = useState<PreviewStreamHostSetup | null>(null);
@@ -407,6 +408,9 @@ function PreviewStreamDocumentView(
       case "pictureInPicture":
         current.onPictureInPicture?.(message, message.detail);
         return;
+      case "pageFocus":
+      case "pageBlur":
+        return;
       case "status":
         if (message.status !== "connecting") clearBootstrapTimer();
         if (message.status === "error") {
@@ -421,40 +425,15 @@ function PreviewStreamDocumentView(
           current.onControl?.(null);
         }
         current.onStreamingChange?.(message.status === "streaming");
-        if (message.status === "streaming") current.onStreaming();
+        if (message.status === "streaming") {
+          setEverStreamed(true);
+          current.onStreaming();
+        }
     }
   };
 
   return (
     <View layout={{ flex: 1 }} style={{ background }}>
-      {/* With control, the bar's menu offers releasing it, so the row would only take space. */}
-      {!compact && control?.controller !== "you" ? (
-        <View
-          layout={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            paddingLeft: 12,
-            paddingRight: 12,
-            paddingTop: 8,
-            paddingBottom: 8,
-          }}
-        >
-          <Text fontSize={12} color={theme.muted} layout={{ flexShrink: 1 }}>
-            {previewStreamControlLabel(control, m)}
-          </Text>
-          {control?.canOperate ? (
-            <Button
-              label={m(msg("Take control"))}
-              tone="secondary"
-              compact
-              disabled={control.controller === "another-viewer"}
-              onPress={() => command({ type: "takeControl" })}
-            />
-          ) : null}
-        </View>
-      ) : null}
       <View layout={{ flex: 1 }}>
         <WebView
           source={source}
@@ -479,7 +458,39 @@ function PreviewStreamDocumentView(
           </View>
         ) : null}
       </View>
-      {status !== "streaming" ? (
+      {!compact && control?.controller !== "you" && (everStreamed || control !== null) ? (
+        <View
+          layout={{
+            position: "absolute",
+            top: 8,
+            left: 12,
+            right: 12,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            paddingLeft: 12,
+            paddingRight: 12,
+            paddingTop: 8,
+            paddingBottom: 8,
+          }}
+          style={{ background: theme.secondaryFill, cornerRadius: 16 }}
+        >
+          <Text fontSize={12} color={theme.muted} layout={{ flexShrink: 1 }}>
+            {previewStreamControlLabel(control, m)}
+          </Text>
+          {control?.canOperate ? (
+            <Button
+              label={m(msg("Take control"))}
+              tone="secondary"
+              compact
+              disabled={control.controller === "another-viewer"}
+              onPress={() => command({ type: "takeControl" })}
+            />
+          ) : null}
+        </View>
+      ) : null}
+      {status === "error" || !everStreamed ? (
         <View
           layout={{
             position: "absolute",

@@ -28,6 +28,10 @@ const mouseButton = (button: number): MouseInput["button"] =>
   button === 0 ? "left" : button === 1 ? "middle" : button === 2 ? "right" : "none";
 
 const RESIZE_DEBOUNCE_MS = 150;
+// An Android IME can resize the layout viewport before React Native reports the keyboard.
+// Waiting longer on a pure height shrink gives that report time to cancel the resize.
+const KEYBOARD_GUARD_MS = 700;
+const KEYBOARD_FOCUS_RATIO = 0.38;
 const TAP_SLOP_PX = 8;
 const MULTI_CLICK_MS = 500;
 const MULTI_CLICK_SLOP_PX = 4;
@@ -36,7 +40,7 @@ const SCROLL_REPORT_PX = 24;
 const MAX_PIXEL_RATIO = 2;
 // Reuse nearby probe answers so a repeat tap opens the keyboard without waiting on the server.
 const PROBE_REUSE_PX = 24;
-const PROBE_REUSE_MS = 10_000;
+const PROBE_REUSE_MS = 4_000;
 // A sentinel makes backspace fire input; Gboard keydown supplies only keyCode 229.
 const SENTINEL = "\u200b";
 const AGENT_CURSOR_ACTIVE_MS = 700;
@@ -48,6 +52,10 @@ interface Viewer {
   readonly command: (input: PreviewStreamInput) => void;
   readonly armTouchDrag: () => void;
   readonly togglePictureInPicture: () => void;
+  readonly setKeyboard: (height: number) => void;
+  readonly showKeyboard: () => void;
+  readonly hideKeyboard: () => void;
+  readonly resetProbes: () => void;
 }
 
 let activeViewer: Viewer | null = null;
@@ -67,6 +75,22 @@ export function armTouchDrag() {
 
 export function pictureInPicture() {
   activeViewer?.togglePictureInPicture();
+}
+
+export function setKeyboard(height: number) {
+  activeViewer?.setKeyboard(height);
+}
+
+export function showKeyboard() {
+  activeViewer?.showKeyboard();
+}
+
+export function hideKeyboard() {
+  activeViewer?.hideKeyboard();
+}
+
+export function resetProbes() {
+  activeViewer?.resetProbes();
 }
 
 export function start(configuration: PreviewStreamConfiguration) {
@@ -109,17 +133,25 @@ export function start(configuration: PreviewStreamConfiguration) {
   let pendingMouse: MouseInput | null = null;
   let mouseButtons = 0;
   const mouseClicks = { left: 1, middle: 1, right: 1, none: 1 };
+  let injectedKeyboardHeight = 0;
+  let keyboardHeight = 0;
+  let pageKeyboard = false;
+  // The container size while no keyboard is up; the remote page keeps this viewport while typing.
+  let fullSize: { width: number; height: number } | null = null;
+  let pageTap: { x: number; y: number } | null = null;
+  let lastFocusRequest = 0;
+  let laidOutCanvasWidth = 0;
+  let laidOutCanvasHeight = 0;
+  let pagePlacement: { left: number; top: number; width: number; height: number } | null = null;
   let probe: {
     readonly x: number;
     readonly y: number;
-    readonly clientX: number;
-    readonly clientY: number;
     editable: boolean | null;
     end: "touching" | "acted" | "late" | "panned";
   } | null = null;
   let probeCache: {
-    readonly clientX: number;
-    readonly clientY: number;
+    readonly x: number;
+    readonly y: number;
     readonly editable: boolean;
     readonly time: number;
   } | null = null;
@@ -145,10 +177,21 @@ export function start(configuration: PreviewStreamConfiguration) {
     post({ type: "status", status });
   };
   const painter = createPreviewFramePainter(canvas, () => {
+    if (canvas.width !== laidOutCanvasWidth || canvas.height !== laidOutCanvasHeight) {
+      laidOutCanvasWidth = canvas.width;
+      laidOutCanvasHeight = canvas.height;
+      layoutPage();
+    }
     if (!streaming && !stopped) reportStatus("streaming");
     sendPictureInPictureFrame();
   });
   const send = (message: PreviewStreamInput) => client?.send(message) ?? false;
+  const invalidateTaps = () => {
+    probe = null;
+    probeCache = null;
+    pageTap = null;
+    lastTap = null;
+  };
   const clearInput = () => {
     if (wheelFrame !== null) cancelAnimationFrame(wheelFrame);
     if (mouseFrame !== null) cancelAnimationFrame(mouseFrame);
@@ -157,11 +200,126 @@ export function start(configuration: PreviewStreamConfiguration) {
     mouseButtons = 0;
     Object.assign(mouseClicks, { left: 1, middle: 1, right: 1, none: 1 });
     probe = probeCache = touch = lastTap = drag = null;
+    pageTap = null;
+    pageKeyboard = false;
     touchDragArmed = false;
     keySent = false;
     input.value = SENTINEL;
     input.disabled = true;
     input.blur();
+    if (interactive) layoutPage();
+  };
+
+  const visualKeyboardHeight = () => {
+    const vv = window.visualViewport;
+    return vv ? Math.max(0, Math.round(window.innerHeight - vv.height)) : 0;
+  };
+  // iOS and edge-to-edge Android shrink only the visual viewport; React Native reports the IME
+  // for layouts that resize the whole WebView.
+  const syncKeyboard = () => {
+    if (!interactive) return;
+    const next = Math.max(injectedKeyboardHeight, visualKeyboardHeight());
+    if (next === keyboardHeight) {
+      applyViewport();
+      layoutPage();
+      return;
+    }
+    const wasOpen = keyboardHeight > 0;
+    keyboardHeight = next;
+    if (next > 0) {
+      if (!wasOpen && resizeTimer !== null) {
+        clearTimeout(resizeTimer);
+        resizeTimer = null;
+      }
+    } else {
+      pageKeyboard = false;
+      pageTap = null;
+      scheduleMeasure(RESIZE_DEBOUNCE_MS);
+    }
+    applyViewport();
+    layoutPage();
+  };
+  const applyViewport = () => {
+    if (!interactive) return;
+    const vv = window.visualViewport;
+    if (keyboardHeight > 0) {
+      const height =
+        fullSize !== null ? fullSize.height - keyboardHeight : (vv?.height ?? window.innerHeight);
+      container.style.top = "0px";
+      container.style.height = `${Math.max(1, height)}px`;
+      return;
+    }
+    container.style.top = `${Math.max(0, vv?.offsetTop ?? 0)}px`;
+    container.style.height = `${Math.max(1, vv?.height ?? window.innerHeight)}px`;
+  };
+  // Keep the remote page at its pre-keyboard scale while typing. The local canvas narrows to
+  // the visible area and pans the tapped field above the keyboard instead of reflowing the page.
+  const layoutPage = () => {
+    if (canvas.width === 0 || canvas.height === 0) return;
+    const rect = container.getBoundingClientRect();
+    const cw = rect.width;
+    const ch = rect.height;
+    if (cw < 1 || ch < 1) return;
+    // A height-cropped container is the keyboard (or an IME resize before RN reports it).
+    // Keep the pre-keyboard scale and crop or pan locally instead of reflowing the page.
+    const cropped =
+      fullSize !== null &&
+      (keyboardHeight > 0 ||
+        (Math.abs(cw - fullSize.width) <= 1 && ch < fullSize.height - 1));
+    const reference = cropped && fullSize !== null ? fullSize : { width: cw, height: ch };
+    let scale = Math.min(reference.width / canvas.width, reference.height / canvas.height);
+    scale = Math.min(scale, cw / canvas.width);
+    const width = canvas.width * scale;
+    const height = canvas.height * scale;
+    const left = (cw - width) / 2;
+    let top = (ch - height) / 2;
+    if (cropped && height > ch) {
+      if (keyboardHeight > 0 && pageKeyboard && pageTap !== null && viewport !== null) {
+        const previousTop = pagePlacement?.top ?? 0;
+        const previousHeight = pagePlacement?.height ?? height;
+        const screenY = previousTop + (pageTap.y / viewport.height) * previousHeight;
+        if (screenY < 0 || screenY > ch * 0.82) {
+          const anchorY = (pageTap.y / viewport.height) * height;
+          top = Math.min(0, Math.max(ch - height, ch * KEYBOARD_FOCUS_RATIO - anchorY));
+        } else {
+          top = Math.min(0, Math.max(ch - height, previousTop));
+        }
+      } else {
+        const previousTop = pagePlacement?.top ?? 0;
+        top = Math.min(0, Math.max(ch - height, previousTop));
+      }
+    }
+    if (
+      pagePlacement !== null &&
+      pagePlacement.left === left &&
+      pagePlacement.top === top &&
+      pagePlacement.width === width &&
+      pagePlacement.height === height
+    ) {
+      return;
+    }
+    pagePlacement = { left, top, width, height };
+    canvas.style.left = `${left}px`;
+    canvas.style.top = `${top}px`;
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+  };
+  const focusInput = (force = false) => {
+    if (!interactive || control?.controller !== "you") return;
+    const now = performance.now();
+    if (
+      document.activeElement === input &&
+      (force || (keyboardHeight === 0 && now - lastFocusRequest > 600))
+    ) {
+      input.blur();
+    }
+    input.focus({ preventScroll: true });
+    lastFocusRequest = now;
+  };
+  const blurPageInput = () => {
+    pageTap = null;
+    input.blur();
+    post({ type: "pageBlur" });
   };
 
   const connect = () => {
@@ -190,14 +348,19 @@ export function start(configuration: PreviewStreamConfiguration) {
           if (viewport?.width === page.width && viewport.height === page.height) return;
           viewport = page;
           post({ type: "viewport", width: page.width, height: page.height });
+          layoutPage();
         },
         onProbe: (result) => {
           if (control?.controller !== "you") return;
           const current = probe;
           if (!current || current.x !== result.x || current.y !== result.y) return;
+          if (current.end === "panned") {
+            probe = null;
+            return;
+          }
           probeCache = {
-            clientX: current.clientX,
-            clientY: current.clientY,
+            x: current.x,
+            y: current.y,
             editable: result.editable,
             time: performance.now(),
           };
@@ -206,14 +369,14 @@ export function start(configuration: PreviewStreamConfiguration) {
             return;
           }
           probe = null;
-          if (current.end === "panned") return;
           if (current.end === "acted" && current.editable === result.editable) return;
-          if (result.editable) input.focus({ preventScroll: true });
-          else input.blur();
+          if (result.editable) focusInput();
+          else blurPageInput();
         },
         onControl: (nextControl) => {
           const previous = control;
           control = nextControl;
+          if (previous?.controller !== nextControl.controller) invalidateTaps();
           // An HTTP challenge can pause the page before it draws the first frame.
           if (nextControl.dialog?.type === "auth" && !streaming && !stopped)
             reportStatus("streaming");
@@ -245,11 +408,15 @@ export function start(configuration: PreviewStreamConfiguration) {
 
   const measure = () => {
     resizeTimer = null;
+    if (keyboardHeight > 0 && size !== null) return;
     const rect = container.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return;
     const next = { width: Math.round(rect.width), height: Math.round(rect.height) };
+    if (keyboardHeight === 0 && interactive) fullSize = next;
+    if (interactive) layoutPage();
     if (size?.width === next.width && size.height === next.height) return;
     size = next;
+    invalidateTaps();
     if (interactive) send({ type: "resize", ...next });
     const ratio = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
     const side = Math.max(next.width, next.height);
@@ -260,34 +427,44 @@ export function start(configuration: PreviewStreamConfiguration) {
     // Reconnecting makes this a new viewer and drops the control it holds; older servers need it.
     if (!client?.setFrameCap(cap.width, cap.height)) connect();
   };
-  const observer = new ResizeObserver(() => {
+  const scheduleMeasure = (delay: number) => {
     if (resizeTimer !== null) clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(measure, size === null ? 0 : RESIZE_DEBOUNCE_MS);
+    resizeTimer = setTimeout(measure, delay);
+  };
+  const observer = new ResizeObserver(() => {
+    layoutPage();
+    const rect = container.getBoundingClientRect();
+    const nextWidth = Math.round(rect.width);
+    const nextHeight = Math.round(rect.height);
+    if (size === null) scheduleMeasure(0);
+    else if (nextWidth === size.width && nextHeight < size.height)
+      scheduleMeasure(KEYBOARD_GUARD_MS);
+    else scheduleMeasure(RESIZE_DEBOUNCE_MS);
   });
   observer.observe(container);
 
-  // iOS keeps its layout viewport under the keyboard; resize to the visual viewport.
+  // iOS and edge-to-edge Android shrink only the visual viewport for the keyboard.
   const visualViewport = window.visualViewport;
   const followVisualViewport = () => {
-    if (!visualViewport) return;
-    container.style.top = `${visualViewport.offsetTop}px`;
-    container.style.height = `${visualViewport.height}px`;
+    if (!interactive) return;
+    syncKeyboard();
   };
   if (interactive) {
     visualViewport?.addEventListener("resize", followVisualViewport);
     visualViewport?.addEventListener("scroll", followVisualViewport);
+    window.addEventListener("resize", followVisualViewport);
+    applyViewport();
   }
 
   let agentCursorTimer: ReturnType<typeof setTimeout> | null = null;
   const showAgentCursor = (pointer: PreviewStreamPointer) => {
     if (!viewport || canvas.width === 0 || canvas.height === 0 || control?.controller === "you")
       return;
-    const box = { width: canvas.clientWidth, height: canvas.clientHeight };
-    const fit = Math.min(box.width / canvas.width, box.height / canvas.height);
-    const width = canvas.width * fit;
-    const height = canvas.height * fit;
-    const left = (box.width - width) / 2 + (pointer.x * width) / viewport.width;
-    const top = (box.height - height) / 2 + (pointer.y * height) / viewport.height;
+    const rect = canvas.getBoundingClientRect();
+    const box = container.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return;
+    const left = rect.left - box.left + (pointer.x * rect.width) / viewport.width;
+    const top = rect.top - box.top + (pointer.y * rect.height) / viewport.height;
     agentCursor.style.transform = `translate3d(${left}px, ${top}px, 0)`;
     agentCursor.style.opacity = "1";
     if (pointer.phase === "click") {
@@ -306,13 +483,10 @@ export function start(configuration: PreviewStreamConfiguration) {
     if (!viewport || canvas.width === 0 || canvas.height === 0 || control?.controller !== "you")
       return null;
     const rect = canvas.getBoundingClientRect();
-    const fit = Math.min(rect.width / canvas.width, rect.height / canvas.height);
-    const width = canvas.width * fit;
-    const height = canvas.height * fit;
-    if (!(width > 0 && height > 0)) return null;
-    const scale = viewport.width / width;
-    const x = (clientX - rect.left - (rect.width - width) / 2) * scale;
-    const y = (clientY - rect.top - (rect.height - height) / 2) * (viewport.height / height);
+    if (!(rect.width > 0 && rect.height > 0)) return null;
+    const scale = viewport.width / rect.width;
+    const x = (clientX - rect.left) * scale;
+    const y = (clientY - rect.top) * (viewport.height / rect.height);
     const inside = x >= 0 && y >= 0 && x <= viewport.width && y <= viewport.height;
     if (!inside && !clamp) return null;
     return {
@@ -391,8 +565,8 @@ export function start(configuration: PreviewStreamConfiguration) {
     if (event.pointerType !== "touch") {
       const point = pagePoint(event.clientX, event.clientY, false);
       if (!point) return;
-      canvas.setPointerCapture(event.pointerId);
-      input.focus({ preventScroll: true });
+      container.setPointerCapture(event.pointerId);
+      focusInput();
       flushMouse();
       flushWheel();
       mouseButtons = event.buttons & 7;
@@ -406,7 +580,7 @@ export function start(configuration: PreviewStreamConfiguration) {
       touchDragArmed = false;
       drag = event;
       probe = null;
-      canvas.setPointerCapture(event.pointerId);
+      container.setPointerCapture(event.pointerId);
       flushMouse();
       flushWheel();
       send(mouseInput(event, point, "down", "left", 1, 1));
@@ -421,12 +595,10 @@ export function start(configuration: PreviewStreamConfiguration) {
     const reuse =
       cached !== null &&
       performance.now() - cached.time < PROBE_REUSE_MS &&
-      Math.hypot(event.clientX - cached.clientX, event.clientY - cached.clientY) <= PROBE_REUSE_PX;
+      Math.hypot(point.x - cached.x, point.y - cached.y) <= PROBE_REUSE_PX;
     probe = {
       x: point.x,
       y: point.y,
-      clientX: event.clientX,
-      clientY: event.clientY,
       editable: reuse ? cached.editable : null,
       end: "touching",
     };
@@ -479,6 +651,10 @@ export function start(configuration: PreviewStreamConfiguration) {
         TAP_SLOP_PX
     ) {
       return;
+    }
+    if (!touch.panning) {
+      invalidateTaps();
+      if (!pageKeyboard) post({ type: "pageBlur" });
     }
     touch.panning = true;
     const point = pagePoint(event.clientX, event.clientY, true);
@@ -535,14 +711,19 @@ export function start(configuration: PreviewStreamConfiguration) {
     const moved =
       Math.hypot(event.clientX - ended.start.clientX, event.clientY - ended.start.clientY) >=
       TAP_SLOP_PX;
-    if (cancelled || ended.panning || moved || !ended.startedInPage) {
+    if (cancelled || ended.panning || moved) {
       if (answered) answered.end = "panned";
+      return;
+    }
+    if (!ended.startedInPage) {
+      blurPageInput();
       return;
     }
     const point = pagePoint(event.clientX, event.clientY, false);
     if (!point) return;
-    if (answered?.editable === true) input.focus({ preventScroll: true });
-    else if (answered?.editable === false) input.blur();
+    pageTap = { x: point.x, y: point.y };
+    if (answered?.editable === true) focusInput();
+    else if (answered?.editable === false) blurPageInput();
     if (answered) answered.end = answered.editable === null ? "late" : "acted";
     flushWheel();
     const clickCount = countClick(event, "left");
@@ -555,6 +736,7 @@ export function start(configuration: PreviewStreamConfiguration) {
     const point = pagePoint(event.clientX, event.clientY, false);
     if (!point) return;
     event.preventDefault();
+    invalidateTaps();
     const unit =
       event.deltaMode === WheelEvent.DOM_DELTA_LINE
         ? WHEEL_LINE_PX
@@ -633,22 +815,33 @@ export function start(configuration: PreviewStreamConfiguration) {
     if (drag) endDrag(drag);
     touchDragArmed = false;
     probe = null;
+    pageKeyboard = false;
+    layoutPage();
   };
 
   if (interactive) {
     window.addEventListener("blur", onBlur);
-    canvas.addEventListener("pointerdown", onPointerDown);
-    canvas.addEventListener("pointermove", onPointerMove);
-    canvas.addEventListener("pointerup", onPointerEnd);
-    canvas.addEventListener("pointercancel", onPointerEnd);
-    canvas.addEventListener("wheel", onWheel, { passive: false });
-    canvas.addEventListener("mousedown", preventDefault);
-    canvas.addEventListener("contextmenu", preventDefault);
+    container.addEventListener("pointerdown", onPointerDown);
+    container.addEventListener("pointermove", onPointerMove);
+    container.addEventListener("pointerup", onPointerEnd);
+    container.addEventListener("pointercancel", onPointerEnd);
+    container.addEventListener("wheel", onWheel, { passive: false });
+    container.addEventListener("mousedown", preventDefault);
+    container.addEventListener("contextmenu", preventDefault);
     input.addEventListener("keydown", (event) => onKey("down", event));
     input.addEventListener("keyup", (event) => onKey("up", event));
     input.addEventListener("input", onInput);
     input.addEventListener("compositionend", onCompositionEnd);
-    input.addEventListener("focus", resetInput);
+    input.addEventListener("focus", () => {
+      pageKeyboard = true;
+      resetInput();
+      layoutPage();
+      post({ type: "pageFocus" });
+    });
+    input.addEventListener("blur", () => {
+      pageKeyboard = false;
+      layoutPage();
+    });
     // Copying the input would put its sentinel on this device's clipboard.
     input.addEventListener("copy", preventDefault);
     input.addEventListener("cut", preventDefault);
@@ -742,6 +935,7 @@ export function start(configuration: PreviewStreamConfiguration) {
       stopped = true;
       observer.disconnect();
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("resize", followVisualViewport);
       visualViewport?.removeEventListener("resize", followVisualViewport);
       visualViewport?.removeEventListener("scroll", followVisualViewport);
       if (resizeTimer !== null) clearTimeout(resizeTimer);
@@ -756,12 +950,37 @@ export function start(configuration: PreviewStreamConfiguration) {
     },
     command: (message) => {
       probe = null;
+      if (
+        message.type === "navigate" ||
+        message.type === "history" ||
+        message.type === "reload" ||
+        message.type === "stopLoading"
+      ) {
+        invalidateTaps();
+      }
       send(message);
     },
     armTouchDrag: () => {
       if (control?.controller === "you") touchDragArmed = true;
     },
     togglePictureInPicture,
+    setKeyboard: (height) => {
+      if (!interactive) return;
+      const next = Number.isFinite(height) ? Math.max(0, Math.round(height)) : 0;
+      if (injectedKeyboardHeight === next) return;
+      injectedKeyboardHeight = next;
+      syncKeyboard();
+    },
+    showKeyboard: () => {
+      focusInput(true);
+    },
+    hideKeyboard: () => {
+      input.blur();
+    },
+    resetProbes: () => {
+      probe = null;
+      invalidateTaps();
+    },
   };
   window.addEventListener("pagehide", stop, { once: true });
   reportStatus("connecting");

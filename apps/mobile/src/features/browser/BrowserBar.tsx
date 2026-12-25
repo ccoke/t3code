@@ -1,8 +1,15 @@
 import { BlurView } from "expo-blur";
 import { GlassView, isGlassEffectAPIAvailable } from "expo-glass-effect";
 import { useNavigation } from "@react-navigation/native";
-import { use, useEffect, useState, type ReactNode } from "react";
-import { Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
+import { use, useEffect, useState, type ReactNode, type RefObject } from "react";
+import {
+  Platform,
+  Pressable,
+  StyleSheet,
+  TextInput,
+  View,
+  type TextInputInstance,
+} from "react-native";
 import Animated, {
   interpolate,
   useAnimatedStyle,
@@ -32,6 +39,8 @@ type BrowserBarProps = {
   readonly onBack: () => void;
   readonly onReload: () => void;
   readonly onSubmit: (value: string) => void;
+  readonly inputRef?: RefObject<TextInputInstance | null>;
+  readonly onFocus?: () => void;
   /** In the inspector pane, opens the page full screen. */
   readonly onMaximize?: () => void;
   readonly trailing?: ReactNode;
@@ -83,7 +92,9 @@ export function BrowserChrome(props: {
   );
   const page = props.children({
     topInset: overlay ? barHeight : 0,
-    onScrollDirection: (direction) => setScrolledDown(direction === "down"),
+    onScrollDirection: (direction) => {
+      if (!props.holdExpanded) setScrolledDown(direction === "down");
+    },
   });
   if (!overlay) {
     return (
@@ -194,16 +205,21 @@ function BrowserBar(
           <View className="min-w-0 flex-1 items-center">
             <Glass ink={ink} className="h-11 w-full max-w-2xl flex-row items-center rounded-full">
               <TextInput
+                ref={props.inputRef}
                 accessibilityLabel={gt({ context: "browser address bar" })`Address`}
                 editable={props.editable}
                 // Unfocused, the field shows only the host, like Safari; editing starts from the URL.
                 value={draft ?? hostOf(props.url)}
-                onFocus={() => setDraft(props.url)}
+                onFocus={() => {
+                  props.onFocus?.();
+                  setDraft(props.url);
+                }}
                 onChangeText={setDraft}
                 onBlur={() => setDraft(null)}
                 onSubmitEditing={() => {
                   const value = draft ?? props.url;
                   setDraft(null);
+                  props.inputRef?.current?.blur();
                   props.onSubmit(value);
                 }}
                 placeholder={gt`Enter a URL`}

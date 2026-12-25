@@ -18,7 +18,8 @@ import { normalizePreviewUrl, previewPdfAssetUrl } from "@t3tools/shared/preview
 import * as Option from "effect/Option";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
-import { Platform, View } from "react-native";
+import { Platform, type TextInputInstance, View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ControlPill } from "../../components/ui/ControlPill";
@@ -30,6 +31,7 @@ import { useAppForeground } from "../../lib/appState";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview";
 import { usePreparedConnection } from "../../state/session";
+import { useSoftKeyboardShowing } from "../keyboard/useSoftKeyboardShowing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { BrowserChrome } from "./BrowserBar";
 import { BrowserTabMenu } from "./BrowserTabMenu";
@@ -106,7 +108,11 @@ function BrowserPreviewScreen({
   const [streaming, setStreaming] = useState(false);
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
   const streamRef = useRef<PreviewStreamRef>(null);
+  const addressInputRef = useRef<TextInputInstance>(null);
   const pendingInputRef = useRef<PreviewStreamInput | null>(null);
+  const keyboardVisible = useSoftKeyboardShowing();
+  const keyboardHeight = useKeyboardState((state) => state.height);
+  const keyboardInset = keyboardVisible ? Math.round(keyboardHeight) : 0;
   const { tabs, loaded } = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const canOpen = useAtomValue(previewEnvironment.open.permissionAtom(environmentId));
@@ -160,6 +166,7 @@ function BrowserPreviewScreen({
     }
   };
   const tab = tabs.find((entry) => entry.tabId === selectedTabId) ?? latestBrowserTab(tabs);
+  const pageKey = tab !== undefined && "url" in tab.navStatus ? tab.navStatus.url : "";
   const pdfUri =
     tab?.navStatus._tag === "Success" ? previewPdfAssetUrl(tab.navStatus.url, httpBaseUrl) : null;
   const tabId = tab?.tabId ?? null;
@@ -243,10 +250,13 @@ function BrowserPreviewScreen({
       <BrowserChrome
         key={tab ? `address:${tab.tabId}` : "address"}
         scrollsUnderBar={false}
+        holdExpanded
         bar={{
           url: tab ? browserTabUrl(tab) : "",
           editable: loaded && canOpen && !opening,
           canGoBack: ready && (tab?.canGoBack ?? false),
+          inputRef: addressInputRef,
+          onFocus: () => streamRef.current?.hideKeyboard(),
           onClose,
           onBack: () => command({ type: "history", delta: -1 }),
           onReload: () => sendWithControl({ type: "reload" }),
@@ -296,7 +306,16 @@ function BrowserPreviewScreen({
                   environmentId={environmentId}
                   tab={tab}
                   streaming={streaming}
+                  keyboardVisible={keyboardVisible}
                   onNewTab={loaded && canOpen ? () => void openNewTab() : undefined}
+                  onKeyboard={
+                    ready
+                      ? () => {
+                          if (keyboardVisible) streamRef.current?.hideKeyboard();
+                          else streamRef.current?.showKeyboard();
+                        }
+                      : undefined
+                  }
                   onDrag={ready ? () => streamRef.current?.armTouchDrag() : undefined}
                   onPaste={ready ? () => streamRef.current?.paste() : undefined}
                   onReleaseControl={ready ? () => command({ type: "releaseControl" }) : undefined}
@@ -306,7 +325,7 @@ function BrowserPreviewScreen({
           ),
         }}
       >
-        {({ onScrollDirection }) =>
+        {() =>
           tab ? (
             live ? (
               <PreviewStreamWebView
@@ -318,9 +337,11 @@ function BrowserPreviewScreen({
                 ref={streamRef}
                 interactive
                 background={themeVariables["--color-sheet-solid"]}
+                keyboardInset={keyboardInset}
+                pageKey={pageKey}
+                onPageInteraction={() => addressInputRef.current?.blur()}
                 onPictureInPicture={onPictureInPicture}
                 onStreamingChange={setStreaming}
-                onScrollDirection={onScrollDirection}
                 onControl={handleControl}
               />
             ) : (

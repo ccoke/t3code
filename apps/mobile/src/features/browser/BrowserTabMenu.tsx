@@ -56,7 +56,9 @@ export function BrowserTabMenu({
   environmentId,
   tab,
   streaming,
+  keyboardVisible,
   onNewTab,
+  onKeyboard,
   onDrag,
   onPaste,
   onReleaseControl,
@@ -64,7 +66,9 @@ export function BrowserTabMenu({
   readonly environmentId: EnvironmentId;
   readonly tab: PreviewSessionSnapshot;
   readonly streaming: boolean;
+  readonly keyboardVisible?: boolean;
   readonly onNewTab?: (() => void) | undefined;
+  readonly onKeyboard?: (() => void) | undefined;
   readonly onDrag?: (() => void) | undefined;
   readonly onPaste?: () => void;
   readonly onReleaseControl?: () => void;
@@ -106,8 +110,16 @@ export function BrowserTabMenu({
   const newTabAction: MenuAction | null = onNewTab
     ? { id: "new-tab", title: gt`New tab`, image: "plus" }
     : null;
+  const keyboardAction: MenuAction | null = onKeyboard
+    ? {
+        id: "keyboard",
+        title: keyboardVisible ? gt`Dismiss keyboard` : gt`Show keyboard`,
+        image: "keyboard",
+      }
+    : null;
   const actions: MenuAction[] = [
     ...(newTabAction ? [newTabAction] : []),
+    ...(keyboardAction ? [keyboardAction] : []),
     ...openOnDevice,
     ...(onDrag ? [{ id: "drag", title: gt`Drag with next touch` }] : []),
     ...(onPaste
@@ -167,6 +179,7 @@ export function BrowserTabMenu({
 
   const onAction = (id: string) => {
     if (id === "new-tab") return onNewTab?.();
+    if (id === "keyboard") return onKeyboard?.();
     if (id === "close") {
       void close({ environmentId, input: target }).then((result) => {
         if (result._tag === "Failure")
