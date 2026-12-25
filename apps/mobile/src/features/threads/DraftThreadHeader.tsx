@@ -1,6 +1,9 @@
 import { uuidv4 } from "../../lib/uuid";
 import * as Dialog from "../../components/ui/Dialog";
+import type { AppBarMenu } from "../../components/ui/AppBar.types";
+import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import { Keyboard } from "react-native";
 import { vcsActionLabelText } from "@t3tools/client-runtime/state/vcs";
 import { useGT, useMessages } from "gt-react-native";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -10,7 +13,9 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { previewEnvironment } from "../../state/preview";
 import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vcsActionManager, vcsEnvironment } from "../../state/vcs";
@@ -28,6 +33,29 @@ export function DraftThreadHeader(props: {
   const environmentId = props.thread.environmentId;
   const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const canWriteGit = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const canOpenBrowser = useAtomValue(previewEnvironment.open.permissionAtom(environmentId));
+  const activityMenu: AppBarMenu | null =
+    canOpenBrowser && serverConfig?.environment.capabilities.serverBrowser === true
+      ? {
+          title: gt`More actions`,
+          icon: "ellipsis",
+          items: [
+            {
+              id: "thread-browser",
+              title: gt`Open browser`,
+              icon: "globe",
+              onPress: () => {
+                Keyboard.dismiss();
+                navigation.navigate("ThreadBrowserPreview", {
+                  environmentId,
+                  threadId: props.thread.id,
+                });
+              },
+            },
+          ],
+        }
+      : null;
   const status = useEnvironmentQuery(
     props.cwd ? vcsEnvironment.status({ environmentId, input: { cwd: props.cwd } }) : null,
   );
@@ -56,6 +84,7 @@ export function DraftThreadHeader(props: {
       cwd={props.cwd}
       inspectorMode={null}
       onOpenFilesInspector={openFiles}
+      activityMenu={activityMenu}
       gitControls={{
         environmentId,
         threadId: props.thread.id,
